@@ -7,31 +7,104 @@ import { FileNameStylerSettingTab } from "./FileNameStylerSettingTab";
 import { SettingsMigrator } from "./SettingsMigrator";
 
 export class FileNameStylerPlugin extends Plugin {
+    private static readonly REFRESH_DELAY_MS = 50;
+
     settings!: FileNameStylerGlobalSettings;
     observer!: MutationObserver;
 
     async onload() {
         await this.loadSettings();
         this.addSettingTab(new FileNameStylerSettingTab(this.app, this));
+        this.registerAppEvents();
 
+        // Wait for workspace to be ready before setting up observer
+        this.app.workspace.onLayoutReady(() => {
+            this.setupObserver();
+            this.refreshAll();
+        });
+    }
+
+    private registerAppEvents() {
+        this.registerEvent(
+            this.app.workspace.on("layout-change", () => {
+                setTimeout(
+                    () => this.refreshAll(),
+                    FileNameStylerPlugin.REFRESH_DELAY_MS
+                );
+            })
+        );
+        this.registerEvent(
+            this.app.vault.on("create", () => {
+                setTimeout(
+                    () => this.refreshAll(),
+                    FileNameStylerPlugin.REFRESH_DELAY_MS
+                );
+            })
+        );
+
+        this.registerEvent(
+            this.app.vault.on("rename", () => {
+                setTimeout(
+                    () => this.refreshAll(),
+                    FileNameStylerPlugin.REFRESH_DELAY_MS
+                );
+            })
+        );
+    }
+
+    private setupObserver() {
         this.observer = new MutationObserver((mutations) => {
-            if (
-                mutations.some(
-                    (m) =>
-                        m.target instanceof HTMLElement &&
-                        m.target.closest(".nav-file-title")
-                )
-            ) {
-                setTimeout(() => this.refreshAll(), 50);
+            if (this.shouldRefreshFromMutations(mutations)) {
+                setTimeout(
+                    () => this.refreshAll(),
+                    FileNameStylerPlugin.REFRESH_DELAY_MS
+                );
             }
         });
+    }
 
-        this.refreshAll();
+    private shouldRefreshFromMutations(mutations: MutationRecord[]): boolean {
+        for (const mutation of mutations) {
+            // Check for various types of changes that might affect file display
+            if (mutation.target instanceof HTMLElement) {
+                const target = mutation.target;
 
-        this.observer.observe(document.body, {
-            childList: true,
-            subtree: true,
-        });
+                // Original check
+                if (target.closest(".nav-file-title")) {
+                    return true;
+                }
+
+                // Check for broader file explorer changes
+                if (
+                    target.closest(".nav-folder") ||
+                    target.closest(".nav-file")
+                ) {
+                    return true;
+                }
+
+                // Check for workspace changes that might affect file explorer
+                if (target.closest(".workspace-leaf-content")) {
+                    return true;
+                }
+            }
+
+            // Check added nodes for file explorer elements
+            if (mutation.type === "childList") {
+                for (let i = 0; i < mutation.addedNodes.length; i++) {
+                    const node = mutation.addedNodes[i];
+                    if (node instanceof HTMLElement) {
+                        if (
+                            node.querySelector?.(".nav-file-title-content") ||
+                            node.classList?.contains("nav-file-title-content")
+                        ) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+
+        return false;
     }
 
     refreshAll() {
@@ -40,9 +113,12 @@ export class FileNameStylerPlugin extends Plugin {
         this.restoreOriginalFileTitles();
         this.applyStylingToFileNames();
 
+        this.setupObserver();
         this.observer.observe(document.body, {
             childList: true,
             subtree: true,
+            attributes: true,
+            attributeFilter: ["class", "data-path"],
         });
     }
 
